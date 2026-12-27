@@ -42,9 +42,12 @@
  */
 
 #include <fftw3.h>
+#include <vector>
 
 #include "circular_buffer.h"
 #include "usrp_complex.h"
+
+static const float FCCH_MAX_OFFSET = 40000.0f;
 
 class fcch_detector
 {
@@ -55,6 +58,8 @@ public:
    ~fcch_detector ();
   unsigned int scan (const complex * s, const unsigned int s_len,
 		     float *offset, unsigned int *consumed);
+  void filter_channel (const complex *s, unsigned int s_len,
+		       std::vector<complex> &filtered) const;
   float freq_detect (const complex * s, const unsigned int s_len, float *pm);
   unsigned int update (const complex * s, unsigned int s_len);
   int next_norm_error (float *error);
@@ -73,10 +78,13 @@ public:
 private:
 #define GSM_RATE (1625000.0 / 6.0)
 #define FFT_SIZE 1024
+  static const unsigned int FILTER_TAPS = 129;
+  static const unsigned int DECIMATION = 4;
 
   unsigned int m_w_len,
     m_D, m_check_G, m_filter_delay, m_lpf_len, m_fcch_burst_len;
   float m_sample_rate, m_p, m_G, m_e;
+  float m_taps[FILTER_TAPS];
   complex *m_w;
   circular_buffer *m_x_cb, *m_y_cb, *m_e_cb;
 

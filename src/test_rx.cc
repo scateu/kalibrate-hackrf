@@ -188,7 +188,7 @@ test_retune_discards_old_samples ()
 static bool
 test_fcch_frequency ()
 {
-  const double sample_rate = 2000000.0;
+  const double sample_rate = 500000.0;
   const double frequency = 1625000.0 / 24.0 + 3000.0;
   std::vector<complex> samples (1024);
   for (unsigned int i = 0; i < samples.size (); ++i)
@@ -196,15 +196,68 @@ test_fcch_frequency ()
       double phase = 2.0 * 3.14159265358979323846 * frequency * i / sample_rate;
       samples[i] = complex (cos (phase), sin (phase));
     }
-  fcch_detector detector (sample_rate);
+  fcch_detector detector (sample_rate * 4);
   float peak_to_mean;
   double measured = detector.freq_detect (&samples[0], samples.size (),
 					  &peak_to_mean);
   return fabs (measured - frequency) < 500.0 && peak_to_mean > 50;
 }
 
+static double
+filter_gain (fcch_detector &detector, double frequency)
+{
+  const double sample_rate = 2000000.0;
+  std::vector<complex> input (32768);
+  for (unsigned int i = 0; i < input.size (); ++i)
+    {
+      double phase = 2.0 * 3.14159265358979323846 * frequency * i / sample_rate;
+      input[i] = complex (cos (phase), sin (phase));
+    }
+  std::vector<complex> output;
+  detector.filter_channel (&input[0], input.size (), output);
+  double magnitude = 0;
+  for (unsigned int i = 0; i < output.size (); ++i)
+    magnitude += abs (output[i]);
+  return output.empty () ? 0 : magnitude / output.size ();
+}
+
 static bool
-test_fcch_burst (double offset)
+test_channel_filter ()
+{
+  fcch_detector detector (2000000);
+  double pass_positive = filter_gain (detector, 107708.333);
+  double pass_negative = filter_gain (detector, -107708.333);
+  double stop_positive = filter_gain (detector, 200000);
+  double stop_negative = filter_gain (detector, -200000);
+  if (pass_positive < 0.95 || pass_negative < 0.95 ||
+      stop_positive > 0.01 || stop_negative > 0.01)
+    {
+      fprintf (stderr, "Channel filter gains: %.5f %.5f %.5f %.5f\n",
+	       pass_positive, pass_negative, stop_positive, stop_negative);
+      return false;
+    }
+  return true;
+}
+
+static bool
+test_short_and_silent_input ()
+{
+  fcch_detector detector (2000000);
+  std::vector<complex> samples (4096, complex (0, 0));
+  std::vector<complex> filtered (1, complex (1, 1));
+  detector.filter_channel (&samples[0], 128, filtered);
+  if (!filtered.empty ())
+    return false;
+  unsigned int consumed = 99;
+  if (detector.scan (&samples[0], 128, 0, &consumed) || consumed != 128)
+    return false;
+  consumed = 99;
+  return !detector.scan (&samples[0], samples.size (), 0, &consumed) &&
+    consumed == samples.size ();
+}
+
+static bool
+test_fcch_burst (double offset, bool earlier_tone = false)
 {
   const double sample_rate = 2000000.0;
   const double frequency = 1625000.0 / 24.0 + offset;
@@ -216,6 +269,12 @@ test_fcch_burst (double offset)
       float real = static_cast<int> ((noise >> 16) % 7) - 3;
       noise = noise * 1664525u + 1013904223u;
       float imag = static_cast<int> ((noise >> 16) % 7) - 3;
+      if (earlier_tone && i >= 20000 && i < 21080)
+	{
+	  double phase = 2.0 * 3.14159265358979323846 * 130000.0 * i / sample_rate;
+	  real += 90 * cos (phase);
+	  imag += 90 * sin (phase);
+	}
       if (i >= 50000 && i < 51080)
 	{
 	  double phase = 2.0 * 3.14159265358979323846 * frequency * i / sample_rate;
@@ -278,8 +337,14 @@ main ()
       fprintf (stderr, "FCCH frequency measurement test failed\n");
       return 1;
     }
+  if (!test_channel_filter () || !test_short_and_silent_input ())
+    {
+      fprintf (stderr, "GSM channel filter test failed\n");
+      return 1;
+    }
   if (!test_fcch_burst (0) || !test_fcch_burst (3000) ||
-      !test_fcch_burst (36500))
+      !test_fcch_burst (36500) || !test_fcch_burst (-39000) ||
+      !test_fcch_burst (39000) || !test_fcch_burst (0, true))
     {
       fprintf (stderr, "FCCH burst detection test failed\n");
       return 1;

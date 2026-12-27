@@ -37,8 +37,6 @@
 
 extern int g_verbosity;
 
-static const float ERROR_DETECT_OFFSET_MAX = 40e3;
-
 #ifdef _WIN32
 #define BUFSIZ 1024
 #endif
@@ -71,6 +69,7 @@ c0_detect (usrp_source * u, int bi, int chan)
   complex *b;
   circular_buffer *ub;
   fcch_detector *l = new fcch_detector (u->sample_rate ());
+  std::vector<complex> filtered;
 
   if (bi == BI_NOT_DEFINED)
     {
@@ -115,7 +114,15 @@ c0_detect (usrp_source * u, int bi, int chan)
       while (overruns);
 
       b = (complex *) ub->peek (&b_len);
-      n = sqrt (vectornorm2 (b, frames_len));
+      l->filter_channel (b, frames_len, filtered);
+      if (filtered.empty ())
+	{
+	  fprintf (stderr, "error: sample window too short for channel filter\n");
+	  u->stop ();
+	  delete l;
+	  return -1;
+	}
+      n = sqrt (vectornorm2 (&filtered[0], filtered.size ()));
       power[i] = n;
       if (g_verbosity > 2)
 	{
@@ -180,7 +187,7 @@ c0_detect (usrp_source * u, int bi, int chan)
 
       b = (complex *) ub->peek (&b_len);
       r = l->scan (b, b_len, &offset, 0);
-      if (r && (fabs (offset - GSM_RATE / 4) < ERROR_DETECT_OFFSET_MAX))
+      if (r && (fabs (offset - GSM_RATE / 4) < FCCH_MAX_OFFSET))
 	{
 	  // found
 	  printf ("\tchan: %4d (%.1fMHz ", i, freq / 1e6);

@@ -69,8 +69,8 @@ strong narrow-band signal embedded in wide-band noise, the filter output will be
 a pure sine at the same frequency and almost free of the wide-band noise.
 
 `kal` applies the ALE to the buffer and calculates the error between the ALE prediction
-and the input signal at each point in the signal. `kal` then calculates the average
-of all the errors. When the error drops below the average for the length of a
+and the input signal at each point in the signal. `kal` then calculates the median
+of the errors. When the error drops sufficiently below the median for the length of a
 frequency correction burst, this indicates a detected burst.
 
 Once we have the location of the frequency correction burst, we must determine what
@@ -87,7 +87,8 @@ can be made.
 ## How
 
 `kal` requires FFTW3, libhackrf, and a HackRF with an antenna suitable for the
-local GSM band. It receives at 2 MS/s. An external clock is not required.
+local GSM band. It receives at 2 MS/s and digitally filters and decimates the
+selected channel to 500 kS/s for detection. An external clock is not required.
 
 The reported `average absolute error` is the estimated oscillator error in ppm,
 not the correction to apply: an application using the usual HackRF frequency

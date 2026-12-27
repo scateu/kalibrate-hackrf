@@ -39,8 +39,6 @@ round (double x)
 
 static const unsigned int AVG_COUNT = 100;
 static const unsigned int AVG_THRESHOLD = (AVG_COUNT / 10);
-static const float OFFSET_MAX = 40e3;
-
 extern int g_verbosity;
 
 double
@@ -108,7 +106,7 @@ offset_detect (usrp_source * u, int hz_adjust)
 	  offset = offset - GSM_RATE / 4;
 
 	  // sanity check offset
-	  if (fabs (offset) < OFFSET_MAX)
+	  if (fabs (offset) < FCCH_MAX_OFFSET)
 	    {
 
 	      offsets[count] = offset;
