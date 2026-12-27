@@ -86,51 +86,36 @@ can be made.
 
 ## How
 
-`kal` requires fftw3 and version 3.2 or higher of libusrp. `kal` also requires a
-USRP and daughterboards appropriate for the desired GSM frequency band. An external clock is not required; `kal` can also calculate the offset of the built-in USRP clock.
+`kal` requires FFTW3, libhackrf, and a HackRF with an antenna suitable for the
+local GSM band. It receives at 2 MS/s. An external clock is not required.
 
-`kal` uses the GNU Autoconf system and should be easily built on most *nix platforms.
+The reported `average absolute error` is the estimated oscillator error in ppm,
+not the correction to apply: an application using the usual HackRF frequency
+correction convention needs the opposite sign. Confirm the result using repeated
+measurements, preferably from more than one GSM base station.
 
-		jl@thinkfoo:~/src$ cd kal-v0.4.1
-		jl@thinkfoo:~/src/kal-v0.4.1$ ./bootstrap && CXXFLAGS='-W -Wall -O3' ./configure && make
-		[...]
-		jl@thinkfoo:~/src/kal-v0.4.1$ src/kal -h
-		kalibrate v0.4.1, Copyright (c) 2010, Joshua Lackey
+Run `make check` after building to exercise sample capture and frequency
+measurement with simulated input; this does not require HackRF hardware.
 
-		Usage:
-			GSM Base Station Scan:
-				kal <-s band indicator> [options]
+Build with Autoconf and run the tests:
 
-			Clock Offset Calculation:
-				kal <-f frequency | -c channel> [options]
+```sh
+autoreconf -fi
+./configure
+make
+make check
+```
 
-		Where options are:
-			-s	band to scan (GSM850, GSM900, EGSM, DCS, PCS)
-			-f	frequency of nearby GSM base station
-			-c	channel of nearby GSM base station
-			-b	band indicator (GSM850, GSM900, EGSM, DCS, PCS)
-			-R	side A (0) or B (1), defaults to B
-			-A	antenna TX/RX (0) or RX2 (1), defaults to RX2
-			-g	gain as % of range, defaults to 45%
-			-F	FPGA master clock frequency, defaults to 52MHz
-			-v	verbose
-			-D	enable debug messages
-			-h	help
-		jl@thinkfoo:~/src/kal-v0.4.1$ src/kal -s 850
-		kal: Scanning for GSM-850 base stations.
-		GSM-850:
-			chan: 128 (869.2MHz -  13Hz)	power: 9400.80
-			chan: 131 (869.8MHz +   7Hz)	power: 4081.75
-			chan: 139 (871.4MHz +  10Hz)	power: 2936.20
-			chan: 145 (872.6MHz -   7Hz)	power: 33605.48
-		jl@thinkfoo:~/src/kal-v0.4.1$ src/kal -c 145
-		kal: Calculating clock frequency offset.
-		Using GSM-850 channel 145 (872.6MHz)
-		average		[min, max]	(range, stddev)
-		-   1Hz		[-8, 7]	(14, 3.948722)
-		overruns: 0
-		not found: 0
+For example, scan the extended GSM-900 band and measure a channel returned by
+the scan (replace `CHANNEL` with its number):
 
+```sh
+src/kal -s EGSM -l 32 -g 24
+src/kal -b EGSM -c CHANNEL -l 32 -g 24
+```
+
+The `-e` option applies an initial frequency correction in ppm when tuning.
+See `src/kal -h` for the other options.
 
 ## ChangeLog
 

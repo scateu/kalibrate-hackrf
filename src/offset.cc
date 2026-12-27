@@ -43,6 +43,12 @@ static const float OFFSET_MAX = 40e3;
 
 extern int g_verbosity;
 
+double
+clock_error_ppm (int correction_ppm, double offset_hz,
+		 int adjustment_hz, double center_hz)
+{
+  return -correction_ppm - (offset_hz + adjustment_hz) / center_hz * 1000000.0;
+}
 
 int
 offset_detect (usrp_source * u, int hz_adjust)
@@ -141,7 +147,8 @@ offset_detect (usrp_source * u, int hz_adjust)
   printf ("overruns: %u\n", overruns);
   printf ("not found: %u\n", notfound);
 
-  total_ppm = u->m_freq_corr - ((avg_offset + hz_adjust) / u->m_center_freq) * 1000000;
+  total_ppm = clock_error_ppm (u->m_freq_corr, avg_offset, hz_adjust,
+			      u->m_center_freq);
 
   printf ("average absolute error: %.3f ppm\n", total_ppm);
   return 0;

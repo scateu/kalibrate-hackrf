@@ -94,10 +94,10 @@ usage (char *prog)
   printf ("\t-c\tchannel of nearby GSM base station\n");
   printf ("\t-b\tband indicator (GSM850, GSM-R, GSM900, EGSM, DCS, PCS)\n");
   printf ("\t-a\trf amplifier enable\n");
-  printf ("\t-g\tvga (bb) gain in dB, 0-40dB, 8dB step\n");
-  printf ("\t-l\tlna (if) gain in dB, 0-62dB, 2dB step\n");
+  printf ("\t-g\tvga (bb) gain in dB, 0-62dB, 2dB step\n");
+  printf ("\t-l\tlna (if) gain in dB, 0-40dB, 8dB step\n");
   printf ("\t-d\trtl-sdr device index\n");	// TODO: fuck it off.
-  printf ("\t-e\tinitial frequency error in ppm\n");
+  printf ("\t-e\tinitial frequency correction in ppm\n");
   printf ("\t-E\tmanual frequency offset in hz\n");
   printf ("\t-v\tverbose\n");
   printf ("\t-D\tenable debug messages\n");
@@ -114,7 +114,7 @@ main (int argc, char **argv)
   int c, bi = BI_NOT_DEFINED, chan = -1, bts_scan = 0;
   int ppm_error = 0, hz_adjust = 0;
   unsigned int subdev = 0, decimation = 29;
-  long int fpga_master_clock_freq = 8000000; // lowest rate supported
+  long int fpga_master_clock_freq = 2000000;
   int amp_gain = 0, lna_gain = 0, vga_gain = 0;
   double freq = -1.0, fd;
   usrp_source *u;

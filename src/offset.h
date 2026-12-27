@@ -26,3 +26,5 @@
  */
 
 int offset_detect (usrp_source * u, int hz_adjust);
+double clock_error_ppm (int correction_ppm, double offset_hz,
+			int adjustment_hz, double center_hz);

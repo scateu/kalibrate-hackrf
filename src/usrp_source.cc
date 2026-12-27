@@ -33,6 +33,8 @@
 #endif
 #include <string.h>
 #include <pthread.h>
+#include <errno.h>
+#include <time.h>
 #define _USE_MATH_DEFINES
 #include <math.h>
 #include <complex>
@@ -56,11 +58,16 @@ usrp_source::usrp_source (float sample_rate, long int fpga_master_clock_freq)
   m_fpga_master_clock_freq = fpga_master_clock_freq;
   m_desired_sample_rate = sample_rate;
   m_center_freq = 0.0;
+  m_freq_corr = 0;
   m_sample_rate = 0.0;
   m_decimation = 0;
+  hackrf_rx_count = USB_PACKET_SIZE;
   m_cb = new circular_buffer (CB_LEN, sizeof (complex), 0);
+  m_discard_next_buffer = false;
 
   pthread_mutex_init (&m_u_mutex, 0);
+  pthread_mutex_init (&rx_mutex, 0);
+  pthread_cond_init (&rx_cond, 0);
 }
 
 
@@ -70,10 +77,15 @@ usrp_source::usrp_source (unsigned int decimation,
 
   m_fpga_master_clock_freq = fpga_master_clock_freq;
   m_center_freq = 0.0;
+  m_freq_corr = 0;
   m_sample_rate = 0.0;
+  hackrf_rx_count = USB_PACKET_SIZE;
   m_cb = new circular_buffer (CB_LEN, sizeof (complex), 0);
+  m_discard_next_buffer = false;
 
   pthread_mutex_init (&m_u_mutex, 0);
+  pthread_mutex_init (&rx_mutex, 0);
+  pthread_cond_init (&rx_cond, 0);
 
   m_decimation = decimation & ~1;
   if (m_decimation < 4)
@@ -89,6 +101,8 @@ usrp_source::~usrp_source ()
   stop ();
   delete m_cb;
   hackrf_close (dev);
+  pthread_cond_destroy (&rx_cond);
+  pthread_mutex_destroy (&rx_mutex);
   pthread_mutex_destroy (&m_u_mutex);
 }
 
@@ -166,27 +180,50 @@ usrp_source::tune (double freq)
   if (freq != m_center_freq)
     {
 
-      r = hackrf_set_freq (dev, (uint64_t) freq);
+      double corrected_freq = freq * (1.0 + m_freq_corr / 1000000.0);
+      r = hackrf_set_freq (dev, (uint64_t) round (corrected_freq));
       if (g_verbosity)
-	printf ("hackrf_set_freq: %d\n", int (freq));
+	printf ("hackrf_set_freq: %.0f\n", corrected_freq);
 
       if (r < 0)
 	fprintf (stderr, "Tuning failed!\n");
       else
-	m_center_freq = freq;
+	{
+	  m_center_freq = freq;
+	  m_cb->flush ();
+	  m_discard_next_buffer = true;
+	}
     }
 
   pthread_mutex_unlock (&m_u_mutex);
 
-  return 1;			//(r < 0) ? 0 : 1;
+  return (r == HACKRF_SUCCESS) ? 1 : 0;
 }
 
 int
 usrp_source::set_freq_correction (int ppm)
 {
-  m_freq_corr = ppm;
-  //return rtlsdr_set_freq_correction(dev, ppm);
-  return 0;			// TODO: add support for ppm correction
+  pthread_mutex_lock (&m_u_mutex);
+  int r = HACKRF_SUCCESS;
+  if (m_center_freq > 0.0)
+    {
+      double corrected_freq = m_center_freq * (1.0 + ppm / 1000000.0);
+      r = hackrf_set_freq (dev, (uint64_t) round (corrected_freq));
+    }
+  if (r == HACKRF_SUCCESS)
+    {
+      m_freq_corr = ppm;
+      if (m_center_freq > 0.0)
+	{
+	  m_cb->flush ();
+	  m_discard_next_buffer = true;
+	}
+    }
+  else
+    fprintf (stderr, "Failed to apply frequency correction: %s (%d)\n",
+	     hackrf_error_name ((hackrf_error) r), r);
+  pthread_mutex_unlock (&m_u_mutex);
+  return r;
 }
 
 bool
@@ -232,16 +269,13 @@ usrp_source::open (unsigned int subdev)
   uint32_t samp_rate;
 
   samp_rate = m_fpga_master_clock_freq; // from constructor
-  m_sample_rate = 1000000;
-
-
   if (g_verbosity)
     printf ("hackrf_init()\n");
   r = hackrf_init ();
   if (r != HACKRF_SUCCESS)
     {
       printf ("hackrf_init() failed.");
-      return EXIT_FAILURE;
+      return -1;
     }
 
   if (g_verbosity)
@@ -258,18 +292,22 @@ usrp_source::open (unsigned int subdev)
   if (g_verbosity)
     printf ("hackrf_set_sample_rate(%u)\n", samp_rate);
   if (r != HACKRF_SUCCESS)
-    fprintf (stderr, "WARNING: Failed to set sample rate.\n");
+    {
+      fprintf (stderr, "Failed to set sample rate: %s (%d)\n",
+	       hackrf_error_name ((hackrf_error) r), r);
+      return -1;
+    }
+  m_sample_rate = samp_rate;
 
-  r = hackrf_set_baseband_filter_bandwidth (dev, 2500000);
+  r = hackrf_set_baseband_filter_bandwidth (dev, 1750000);
   if (r != HACKRF_SUCCESS)
     {
       printf ("hackrf_baseband_filter_bandwidth_set() failed: \n");
-      return EXIT_FAILURE;
+      return -1;
     }
   return 0;
 }
 
-#define USB_PACKET_SIZE		(2 * 16384)
 #define FLUSH_SIZE		512
 
 int
@@ -279,30 +317,21 @@ hackrf_rx_callback (hackrf_transfer * transfer)
   usrp_source *u;
   u = (usrp_source *) (transfer->rx_ctx);
 
-  size_t bytes_to_write;
-  size_t hackrf_rx_count_new = u->hackrf_rx_count + transfer->valid_length;
-
-  int count_left = USB_PACKET_SIZE - hackrf_rx_count_new;
-  if (count_left <= 0)
-    {
-      bytes_to_write = transfer->valid_length + count_left;
-    }
-  else
-    {
-      bytes_to_write = transfer->valid_length;
-    }
-
-  //  cout << transfer->valid_length  << " " << hackrf_rx_count << " " << bytes_to_write << "\n";
-  if (bytes_to_write != 0)
+  if (transfer->valid_length <= 0)
+    return 0;
+  pthread_mutex_lock (&u->rx_mutex);
+  size_t available = usrp_source::USB_PACKET_SIZE - u->hackrf_rx_count;
+  size_t bytes_to_write = transfer->valid_length;
+  if (bytes_to_write > available)
+    bytes_to_write = available;
+  if (bytes_to_write)
     {
       memcpy (u->ubuf + u->hackrf_rx_count, transfer->buffer, bytes_to_write);
-      //    for (size_t i=0; i<bytes_to_write; i++) {
-      //      hackrf_rx_buf[hackrf_rx_count+i] = transfer->buffer[i];
-      //    }
-      u->hackrf_rx_count = u->hackrf_rx_count + bytes_to_write;
+      u->hackrf_rx_count += bytes_to_write;
+      if (u->hackrf_rx_count == usrp_source::USB_PACKET_SIZE)
+	pthread_cond_signal (&u->rx_cond);
     }
-  //  cout << transfer->valid_length  << " " << hackrf_rx_count << " " << bytes_to_write << "\n";
-
+  pthread_mutex_unlock (&u->rx_mutex);
   return (0);
 }
 
@@ -311,67 +340,60 @@ int
 usrp_source::fill (unsigned int num_samples, unsigned int *overrun_i)
 {
 
-  unsigned int i, j, space, overruns = 0;
+  unsigned int i, j, space;
   complex *c;
-  int n_read;
-  int result;
-
-  //printf("start fill..\n");
+  if (num_samples > USB_PACKET_SIZE / 2)
+    {
+      fprintf (stderr, "Requested sample window exceeds receive buffer.\n");
+      return -1;
+    }
+  if (m_cb->data_available () > 0 && m_cb->data_available () < num_samples)
+    {
+      fprintf (stderr, "Cannot join non-contiguous HackRF sample windows.\n");
+      return -1;
+    }
+  if (overrun_i)
+    *overrun_i = 0;
 
   while ((m_cb->data_available () < num_samples)
 	 && (m_cb->space_available () > 0))
     {
-
-      // read one usb packet from hackrf
-      pthread_mutex_lock (&m_u_mutex);
-
-
-      // fill ubuf with sizeof(ubuf) sample points. n_read to indicate samples actually wrote.
-      hackrf_rx_count = 0;	// clear counter                                                                                                         
-      while (hackrf_is_streaming (dev) != HACKRF_TRUE)
+      pthread_mutex_lock (&rx_mutex);
+      hackrf_rx_count = 0;
+      struct timespec deadline;
+      if (clock_gettime (CLOCK_REALTIME, &deadline) != 0)
 	{
-	  printf ("waiting for streaming...(%d)\n",
-		  hackrf_is_streaming (dev));
+	  perror ("clock_gettime");
+	  pthread_mutex_unlock (&rx_mutex);
+	  return -1;
 	}
-
-      while (hackrf_is_streaming (dev) == HACKRF_TRUE)
+      deadline.tv_sec += 5;
+      while (hackrf_rx_count < USB_PACKET_SIZE)
 	{
-	  //printf("%d\n",hackrf_rx_count );
-	  if (hackrf_rx_count == USB_PACKET_SIZE)
+	  int result = pthread_cond_timedwait (&rx_cond, &rx_mutex, &deadline);
+	  if (result != 0)
 	    {
-	      break;
+	      fprintf (stderr, "Failed to receive HackRF samples: %s\n",
+		       strerror (result));
+	      pthread_mutex_unlock (&rx_mutex);
+	      return -1;
 	    }
 	}
-
-      n_read = hackrf_rx_count;
-
-      pthread_mutex_unlock (&m_u_mutex);
-
-      // write complex<short> input to complex<float> output
+      if (m_discard_next_buffer)
+	{
+	  // The first transfer after tuning may contain samples from the old frequency.
+	  m_discard_next_buffer = false;
+	  pthread_mutex_unlock (&rx_mutex);
+	  continue;
+	}
       c = (complex *) m_cb->poke (&space);
-
-      // set space to number of complex items to copy
-      space = n_read / 2;
-
-      // write data
+      if (space > USB_PACKET_SIZE / 2)
+	space = USB_PACKET_SIZE / 2;
       for (i = 0, j = 0; i < space; i += 1, j += 2)
-	//c[i] = complex((ubuf[j] - 127) * 256, (ubuf[j + 1] - 127) * 256);
 	c[i] = complex (ubuf[j] * 256, ubuf[j + 1] * 256);
-
-      // update cb
       m_cb->wrote (i);
+      pthread_mutex_unlock (&rx_mutex);
     }
-
-  // if the cb is full, we left behind data from the usb packet
-  if (m_cb->space_available () == 0)
-    {
-      fprintf (stderr, "warning: local overrun\n");
-      overruns++;
-    }
-
-  if (overrun_i)
-    *overrun_i = overruns;
-
   return 0;
 }
 
