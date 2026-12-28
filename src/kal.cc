@@ -54,6 +54,7 @@
 #include <string.h>
 
 #include <errno.h>
+#include <limits.h>
 
 #include "usrp_source.h"
 #include "fcch_detector.h"
@@ -96,7 +97,7 @@ usage (char *prog)
   printf ("\t-a\trf amplifier enable\n");
   printf ("\t-g\tvga (bb) gain in dB, 0-62dB, 2dB step\n");
   printf ("\t-l\tlna (if) gain in dB, 0-40dB, 8dB step\n");
-  printf ("\t-d\trtl-sdr device index\n");	// TODO: fuck it off.
+  printf ("\t-d\tHackRF device index (default 0)\n");
   printf ("\t-e\tinitial frequency correction in ppm\n");
   printf ("\t-E\tmanual frequency offset in hz\n");
   printf ("\t-v\tverbose\n");
@@ -203,7 +204,21 @@ main (int argc, char **argv)
       break;
 
 	case 'd':
-	  subdev = strtol (optarg, 0, 0);
+	  errno = 0;
+	  if (*optarg == '-')
+	    {
+	      fprintf (stderr, "error: bad HackRF device index: %s\n", optarg);
+	      return 1;
+	    }
+	  {
+	    unsigned long index = strtoul (optarg, &endptr, 10);
+	    if (errno || endptr == optarg || *endptr || index > INT_MAX)
+	      {
+		fprintf (stderr, "error: bad HackRF device index: %s\n", optarg);
+		return 1;
+	      }
+	    subdev = (unsigned int) index;
+	  }
 	  break;
 
 	case 'v':

@@ -55,6 +55,8 @@ round (double x)
 usrp_source::usrp_source (float sample_rate, long int fpga_master_clock_freq)
 {
 
+  dev = 0;
+  m_running = false;
   m_fpga_master_clock_freq = fpga_master_clock_freq;
   m_desired_sample_rate = sample_rate;
   m_center_freq = 0.0;
@@ -75,6 +77,8 @@ usrp_source::usrp_source (unsigned int decimation,
 			  long int fpga_master_clock_freq)
 {
 
+  dev = 0;
+  m_running = false;
   m_fpga_master_clock_freq = fpga_master_clock_freq;
   m_center_freq = 0.0;
   m_freq_corr = 0;
@@ -100,7 +104,8 @@ usrp_source::~usrp_source ()
 
   stop ();
   delete m_cb;
-  hackrf_close (dev);
+  if (dev)
+    hackrf_close (dev);
   pthread_cond_destroy (&rx_cond);
   pthread_mutex_destroy (&rx_mutex);
   pthread_mutex_destroy (&m_u_mutex);
@@ -113,6 +118,11 @@ usrp_source::stop ()
 
   pthread_mutex_lock (&m_u_mutex);
 
+  if (!m_running)
+    {
+      pthread_mutex_unlock (&m_u_mutex);
+      return;
+    }
   int result;
   result = hackrf_stop_rx (dev);
   if (result != HACKRF_SUCCESS)
@@ -122,6 +132,7 @@ usrp_source::stop ()
       pthread_mutex_unlock (&m_u_mutex);
       exit (1);
     }
+  m_running = false;
   pthread_mutex_unlock (&m_u_mutex);
 }
 
@@ -141,6 +152,7 @@ usrp_source::start ()
       pthread_mutex_unlock (&m_u_mutex);
       exit (1);
     }
+  m_running = true;
   pthread_mutex_unlock (&m_u_mutex);
 }
 
@@ -236,25 +248,30 @@ usrp_source::set_antenna (int antenna)
 bool
 usrp_source::set_gain (int amp_gain, int lna_gain, int vga_gain)
 {
-  int r = 0;
-
-  lna_gain = (((lna_gain + 7) / 8) * 8);
-  vga_gain = (((vga_gain + 1) / 2) * 2);
+  if ((amp_gain != 0 && amp_gain != 1) || lna_gain < 0 || vga_gain < 0)
+    {
+      fprintf (stderr, "Invalid HackRF gain.\n");
+      return false;
+    }
 
   if (lna_gain > 40)
     lna_gain = 40;
   if (vga_gain > 62)
     vga_gain = 62;
+  lna_gain = (((lna_gain + 7) / 8) * 8);
+  vga_gain = (((vga_gain + 1) / 2) * 2);
   if (g_verbosity)
     printf ("hackrf: set gain %d/%d/%d\n", amp_gain, vga_gain, lna_gain);
 
-  if (amp_gain)
-    r = hackrf_set_amp_enable (dev, amp_gain);
-  if (vga_gain)
-    r |= hackrf_set_vga_gain (dev, vga_gain);
-  if (lna_gain)
-    r |= hackrf_set_lna_gain (dev, lna_gain);
-  return (r < 0) ? 0 : 1;
+  int r = hackrf_set_amp_enable (dev, amp_gain);
+  if (r == HACKRF_SUCCESS)
+    r = hackrf_set_vga_gain (dev, vga_gain);
+  if (r == HACKRF_SUCCESS)
+    r = hackrf_set_lna_gain (dev, lna_gain);
+  if (r != HACKRF_SUCCESS)
+    fprintf (stderr, "Failed to set HackRF gain: %s (%d)\n",
+	     hackrf_error_name ((hackrf_error) r), r);
+  return r == HACKRF_SUCCESS;
 }
 
 
@@ -264,8 +281,7 @@ usrp_source::set_gain (int amp_gain, int lna_gain, int vga_gain)
 int
 usrp_source::open (unsigned int subdev)
 {
-  int i, r, device_count, count;
-  uint32_t dev_index = subdev;
+  int r;
   uint32_t samp_rate;
 
   samp_rate = m_fpga_master_clock_freq; // from constructor
@@ -280,11 +296,26 @@ usrp_source::open (unsigned int subdev)
 
   if (g_verbosity)
     printf ("hackrf_open()\n");
-  r = hackrf_open (&dev);
+  hackrf_device_list_t *devices = hackrf_device_list ();
+  if (!devices)
+    {
+      fprintf (stderr, "Failed to list HackRF devices.\n");
+      return -1;
+    }
+  if (subdev >= (unsigned int) devices->devicecount)
+    {
+      fprintf (stderr, "HackRF device index %u not found (%d devices).\n",
+	       subdev, devices->devicecount);
+      hackrf_device_list_free (devices);
+      return -1;
+    }
+  r = hackrf_device_list_open (devices, subdev, &dev);
+  hackrf_device_list_free (devices);
   if (r != HACKRF_SUCCESS)
     {
-      fprintf (stderr, "Failed to open hackrf device.\n");
-      exit (1);
+      fprintf (stderr, "Failed to open HackRF device %u: %s (%d)\n",
+	       subdev, hackrf_error_name ((hackrf_error) r), r);
+      return -1;
     }
 
   /* Set the sample rate */

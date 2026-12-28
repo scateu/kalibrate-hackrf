@@ -116,6 +116,9 @@ src/kal -b EGSM -c CHANNEL -l 32 -g 24
 ```
 
 The `-e` option applies an initial frequency correction in ppm when tuning.
+Use `-d INDEX` to select a HackRF by its zero-based index as shown by
+`hackrf_info`. Clock measurement stops with an error if no valid FCCH burst
+is found for 60 seconds; incomplete results are not reported as a calibration.
 See `src/kal -h` for the other options.
 
 ## ChangeLog

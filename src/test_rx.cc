@@ -1,5 +1,8 @@
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <atomic>
+#include <string>
 #include <vector>
 #include <unistd.h>
 
@@ -15,11 +18,22 @@ static uint32_t configured_bandwidth;
 static uint64_t configured_frequency;
 static int sample_rate_result = HACKRF_SUCCESS;
 static int frequency_result = HACKRF_SUCCESS;
+static int selected_device = -1;
+static int configured_amp = -1, configured_lna = -1, configured_vga = -1;
+static int gain_result = HACKRF_SUCCESS;
 
 extern "C" {
 int hackrf_init () { return HACKRF_SUCCESS; }
-int hackrf_open (hackrf_device **dev)
+hackrf_device_list_t *hackrf_device_list ()
 {
+  static hackrf_device_list_t list = {};
+  list.devicecount = 2;
+  return &list;
+}
+void hackrf_device_list_free (hackrf_device_list_t *) {}
+int hackrf_device_list_open (hackrf_device_list_t *, int index, hackrf_device **dev)
+{
+  selected_device = index;
   *dev = reinterpret_cast<hackrf_device *> (1);
   return HACKRF_SUCCESS;
 }
@@ -44,9 +58,12 @@ int hackrf_set_freq (hackrf_device *, uint64_t frequency)
   configured_frequency = frequency;
   return frequency_result;
 }
-int hackrf_set_amp_enable (hackrf_device *, uint8_t) { return HACKRF_SUCCESS; }
-int hackrf_set_lna_gain (hackrf_device *, uint32_t) { return HACKRF_SUCCESS; }
-int hackrf_set_vga_gain (hackrf_device *, uint32_t) { return HACKRF_SUCCESS; }
+int hackrf_set_amp_enable (hackrf_device *, uint8_t gain)
+{ configured_amp = gain; return gain_result; }
+int hackrf_set_lna_gain (hackrf_device *, uint32_t gain)
+{ configured_lna = gain; return gain_result; }
+int hackrf_set_vga_gain (hackrf_device *, uint32_t gain)
+{ configured_vga = gain; return gain_result; }
 const char *hackrf_error_name (enum hackrf_error) { return "test error"; }
 }
 
@@ -92,6 +109,26 @@ produce_samples (void *arg)
 	}
     }
   return 0;
+}
+
+static bool
+test_device_and_gains ()
+{
+  usrp_source source (7u, 2000000);
+  if (source.open (1) != 0 || selected_device != 1)
+    return false;
+  if (!source.set_gain (1, 16, 24) ||
+      !source.set_gain (0, 0, 0) ||
+      configured_amp != 0 || configured_lna != 0 || configured_vga != 0)
+    return false;
+  if (source.set_gain (0, -1, 0) || source.set_gain (0, 0, -1))
+    return false;
+  gain_result = HACKRF_ERROR_INVALID_PARAM;
+  bool rejected = !source.set_gain (0, 0, 0);
+  gain_result = HACKRF_SUCCESS;
+  usrp_source missing (7u, 2000000);
+  selected_device = -1;
+  return rejected && missing.open (2) == -1 && selected_device == -1;
 }
 
 static bool
@@ -257,6 +294,67 @@ test_short_and_silent_input ()
 }
 
 static bool
+test_missing_home ()
+{
+  const char *home = getenv ("HOME");
+  const bool had_home = home != 0;
+  const std::string saved_home = home ? home : "";
+  if (unsetenv ("HOME") != 0)
+    return false;
+  bool result = test_fcch_frequency ();
+  if (had_home && setenv ("HOME", saved_home.c_str (), 1) != 0)
+    return false;
+  return result;
+}
+
+struct silent_producer_args
+{
+  usrp_source *source;
+  std::atomic<bool> *stop;
+};
+
+static void *
+produce_silence (void *arg)
+{
+  silent_producer_args *p = static_cast<silent_producer_args *> (arg);
+  std::vector<uint8_t> samples (usrp_source::USB_PACKET_SIZE, 0);
+  while (!p->stop->load ())
+    {
+      pthread_mutex_lock (&p->source->rx_mutex);
+      bool ready = p->source->hackrf_rx_count == 0;
+      pthread_mutex_unlock (&p->source->rx_mutex);
+      if (ready)
+	{
+	  hackrf_transfer transfer = {};
+	  transfer.rx_ctx = p->source;
+	  transfer.buffer = &samples[0];
+	  transfer.valid_length = samples.size ();
+	  hackrf_rx_callback (&transfer);
+	}
+      else
+	usleep (1000);
+    }
+  return 0;
+}
+
+static bool
+test_missing_signal_timeout ()
+{
+  usrp_source source (7u, 2000000);
+  if (source.open (0) != 0)
+    return false;
+  std::atomic<bool> stop (false);
+  silent_producer_args args = { &source, &stop };
+  pthread_t producer;
+  if (pthread_create (&producer, 0, produce_silence, &args) != 0)
+    return false;
+  int result = offset_detect (&source, 0, 1);
+  stop.store (true);
+  pthread_join (producer, 0);
+  return result == -1;
+}
+
+static bool
 test_fcch_burst (double offset, bool earlier_tone = false)
 {
   const double sample_rate = 2000000.0;
@@ -312,6 +410,11 @@ test_fcch_burst (double offset, bool earlier_tone = false)
 int
 main ()
 {
+  if (!test_device_and_gains ())
+    {
+      fprintf (stderr, "HackRF device selection or gain test failed\n");
+      return 1;
+    }
   if (!test_capture (8192) || !test_capture (usrp_source::USB_PACKET_SIZE))
     {
       fprintf (stderr, "HackRF sample capture test failed\n");
@@ -332,7 +435,7 @@ main ()
       fprintf (stderr, "Retune sample discard test failed\n");
       return 1;
     }
-  if (!test_fcch_frequency ())
+  if (!test_fcch_frequency () || !test_missing_home ())
     {
       fprintf (stderr, "FCCH frequency measurement test failed\n");
       return 1;
@@ -340,6 +443,11 @@ main ()
   if (!test_channel_filter () || !test_short_and_silent_input ())
     {
       fprintf (stderr, "GSM channel filter test failed\n");
+      return 1;
+    }
+  if (!test_missing_signal_timeout ())
+    {
+      fprintf (stderr, "Missing FCCH signal timeout test failed\n");
       return 1;
     }
   if (!test_fcch_burst (0) || !test_fcch_burst (3000) ||

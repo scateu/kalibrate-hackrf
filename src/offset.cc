@@ -28,6 +28,7 @@
 #include "usrp_source.h"
 #include "fcch_detector.h"
 #include "util.h"
+#include <chrono>
 
 #ifdef _WIN32
 inline double
@@ -49,7 +50,7 @@ clock_error_ppm (int correction_ppm, double offset_hz,
 }
 
 int
-offset_detect (usrp_source * u, int hz_adjust)
+offset_detect (usrp_source * u, int hz_adjust, unsigned int timeout_seconds)
 {
 
 #define GSM_RATE (1625000.0 / 6.0)
@@ -77,6 +78,7 @@ offset_detect (usrp_source * u, int hz_adjust)
   u->start ();
   u->flush ();
   count = 0;
+  std::chrono::steady_clock::time_point last_found = std::chrono::steady_clock::now ();
   while (count < AVG_COUNT)
     {
 
@@ -85,6 +87,8 @@ offset_detect (usrp_source * u, int hz_adjust)
 	{
 	  if (u->fill (s_len, &new_overruns))
 	    {
+	      u->stop ();
+	      delete l;
 	      return -1;
 	    }
 	  if (new_overruns)
@@ -111,6 +115,7 @@ offset_detect (usrp_source * u, int hz_adjust)
 
 	      offsets[count] = offset;
 	      count += 1;
+	      last_found = std::chrono::steady_clock::now ();
 
 	      if (g_verbosity > 0)
 		{
@@ -126,6 +131,15 @@ offset_detect (usrp_source * u, int hz_adjust)
 
       // consume used samples
       cb->purge (consumed);
+      if (std::chrono::steady_clock::now () - last_found >=
+	  std::chrono::seconds (timeout_seconds))
+	{
+	  fprintf (stderr, "No valid FCCH measurement for %u seconds; aborting "
+		   "(%u/%u measurements).\n", timeout_seconds, count, AVG_COUNT);
+	  u->stop ();
+	  delete l;
+	  return -1;
+	}
     }
 
   u->stop ();

@@ -70,6 +70,7 @@ private:
   void calculate_decimation ();
 
   hackrf_device *dev;
+  bool m_running;
 
   float m_sample_rate;
   float m_desired_sample_rate;

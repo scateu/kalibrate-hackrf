@@ -103,7 +103,7 @@ fcch_detector::fcch_detector (const float sample_rate, const unsigned int D,
     throw std::runtime_error ("fcch_detector: fftw_malloc failed!");
 #ifndef _WIN32
   home = getenv ("HOME");
-  if (strlen (home) + strlen (fftw_plan_name) + 2 < sizeof (plan_name))
+  if (home && strlen (home) + strlen (fftw_plan_name) + 2 < sizeof (plan_name))
     {
       strcpy (plan_name, home);
       strcat (plan_name, "/");
