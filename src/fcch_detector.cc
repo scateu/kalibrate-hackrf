@@ -45,6 +45,8 @@
 #include <stdlib.h>
 
 #include <stdexcept>
+#include <algorithm>
+#include <limits>
 #include <string.h>
 #include "fcch_detector.h"
 
@@ -67,7 +69,23 @@ fcch_detector::fcch_detector (const float sample_rate, const unsigned int D,
   m_G = G;
   m_e = 0.0;
 
-  m_sample_rate = sample_rate;
+  if (sample_rate / DECIMATION <= 300000.0f)
+    throw std::runtime_error ("fcch_detector: sample rate too low for channel filter");
+  m_sample_rate = sample_rate / DECIMATION;
+  const double pi = 3.14159265358979323846;
+  const double cutoff = 150000.0 / sample_rate;
+  double tap_sum = 0.0;
+  for (unsigned int i = 0; i < FILTER_TAPS; ++i)
+    {
+      int n = static_cast<int> (i) - static_cast<int> (FILTER_TAPS / 2);
+      double sinc = n == 0 ? 2.0 * cutoff :
+	sin (2.0 * pi * cutoff * n) / (pi * n);
+      double window = 0.54 - 0.46 * cos (2.0 * pi * i / (FILTER_TAPS - 1));
+      m_taps[i] = sinc * window;
+      tap_sum += m_taps[i];
+    }
+  for (unsigned int i = 0; i < FILTER_TAPS; ++i)
+    m_taps[i] /= tap_sum;
   m_fcch_burst_len = (unsigned int) (148.0 * (m_sample_rate / GSM_RATE));
 
   m_filter_delay = 8;
@@ -85,7 +103,7 @@ fcch_detector::fcch_detector (const float sample_rate, const unsigned int D,
     throw std::runtime_error ("fcch_detector: fftw_malloc failed!");
 #ifndef _WIN32
   home = getenv ("HOME");
-  if (strlen (home) + strlen (fftw_plan_name) + 2 < sizeof (plan_name))
+  if (home && strlen (home) + strlen (fftw_plan_name) + 2 < sizeof (plan_name))
     {
       strcpy (plan_name, home);
       strcat (plan_name, "/");
@@ -386,9 +404,26 @@ display_complex (const complex * s, unsigned int s_len)
 }
 
 
+void
+fcch_detector::filter_channel (const complex *s, unsigned int s_len,
+			       std::vector<complex> &filtered) const
+{
+  filtered.clear ();
+  if (s_len < FILTER_TAPS)
+    return;
+  filtered.reserve ((s_len - FILTER_TAPS) / DECIMATION + 1);
+  for (unsigned int i = FILTER_TAPS - 1; i < s_len; i += DECIMATION)
+    {
+      complex sample (0.0f, 0.0f);
+      for (unsigned int j = 0; j < FILTER_TAPS; ++j)
+	sample += s[i - j] * m_taps[j];
+      filtered.push_back (sample);
+    }
+}
+
 /*
  * scan:
- * 	1.  calculate average error
+ * 	1.  calculate the median error
  * 	2.  find neighborhoods with low error that satisfy minimum length
  * 	3.  for each such neighborhood, take fft and calculate peak/mean
  * 	4.  if peak/mean > 50, then this is a valid finding.
@@ -398,33 +433,43 @@ fcch_detector::scan (const complex * s, const unsigned int s_len,
 		     float *offset, unsigned int *consumed)
 {
 
-  static const float sps = m_sample_rate / (1625000.0 / 6.0);
-  static const unsigned int MIN_FB_LEN = 100 * sps;
+  const float sps = m_sample_rate / (1625000.0 / 6.0);
+  const unsigned int MIN_FB_LEN = 100 * sps;
   static const unsigned int MIN_PM = 50;	// XXX arbitrary, depends on decimation
 
+  std::vector<complex> filtered;
+  filter_channel (s, s_len, filtered);
+  if (filtered.size () <= m_w_len + m_D)
+    {
+      if (consumed)
+	*consumed = s_len;
+      return 0;
+    }
+  const complex *channel = &filtered[0];
   unsigned int len = 0, t, e_count, i, l_count, y_offset, y_len;
   float e, *a, loff = 0, pm;
-  double sum = 0.0, avg, limit;
+  double limit;
   const complex *y;
+  bool found = false;
 
   // calculate the error for each sample
-  while (len < s_len)
+  while (len < filtered.size ())
     {
-      t = m_x_cb->write (s + len, 1);
+      t = m_x_cb->write (channel + len, 1);
       len += t;
       if (!next_norm_error (&e))
 	{
 	  m_e_cb->write (&e, 1);
-	  sum += e;
 	}
     }
   if (consumed)
-    *consumed = len;
+    *consumed = s_len;
 
-  // calculate average error over entire buffer
+  // Use the median so strong burst edges cannot dominate the noise baseline.
   a = (float *) m_e_cb->peek (&e_count);
-  avg = sum / (double) e_count;
-  limit = 0.7 * avg;
+  std::vector<float> errors (a, a + e_count);
+  std::nth_element (errors.begin (), errors.begin () + e_count / 2, errors.end ());
+  limit = 0.7 * errors[e_count / 2];
 
   if (g_debug)
     {
@@ -443,13 +488,16 @@ fcch_detector::scan (const complex * s, const unsigned int s_len,
 	{
 	  y_offset = i - l_count;
 	  y_len = (l_count < m_fcch_burst_len) ? l_count : m_fcch_burst_len;
-	  y = s + y_offset;
+	  y = channel + y_offset;
 	  loff = freq_detect (y, y_len, &pm);
 	  if (g_debug)
 	    printf ("debug: %.0f\t%f\t%f\n", (double) l_count / sps, pm,
 		    loff);
-	  if (pm > MIN_PM)
-	    break;
+	  if (pm > MIN_PM && fabs (loff - GSM_RATE / 4) < FCCH_MAX_OFFSET)
+	    {
+	      found = true;
+	      break;
+	    }
 	}
     }
   // empty buffers for next call
@@ -457,7 +505,7 @@ fcch_detector::scan (const complex * s, const unsigned int s_len,
   m_x_cb->flush ();
   m_y_cb->flush ();
 
-  if (pm <= MIN_PM)
+  if (!found)
     return 0;
 
   if (offset)
@@ -534,10 +582,10 @@ fcch_detector::next_norm_error (float *error)
   if (n + m_D >= max)
     return n + m_D - max + 1;
 
-  // update G
+  // Limit the step using both predictor and target power at burst edges.
   E = vectornorm2 (x, m_w_len);
-  if (m_G >= 2.0 / E)
-    m_G = 1.0 / E;
+  float power = std::max (E, norm (x[n + m_D]) * m_w_len);
+  float step = power > 0.0f ? std::min (m_G, 1.0f / power) : 0.0f;
 
   // calculate filtered value
   y = 0.0;
@@ -551,7 +599,7 @@ fcch_detector::next_norm_error (float *error)
 
   // update filters with opposite gradient
   for (i = 0; i < m_w_len; i++)
-    m_w[i] += m_G * std::conj (e) * x[n - i];
+    m_w[i] += step * std::conj (e) * x[n - i];
 
   // update error average power
   E /= m_w_len;
@@ -559,7 +607,7 @@ fcch_detector::next_norm_error (float *error)
 
   // return error ratio
   if (error)
-    *error = m_e / E;
+    *error = E > 0.0f ? m_e / E : std::numeric_limits<float>::max ();
 
   // remove the processed sample from the buffer
   m_x_cb->purge (1);

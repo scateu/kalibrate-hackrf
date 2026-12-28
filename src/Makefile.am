@@ -1,4 +1,6 @@
 bin_PROGRAMS = kal
+check_PROGRAMS = test_rx
+TESTS = $(check_PROGRAMS)
 
 kal_SOURCES = \
    arfcn_freq.cc \
@@ -21,8 +23,15 @@ kal_SOURCES = \
 
 kal_CXXFLAGS = $(FFTW3_CFLAGS) $(LIBHACKRF_CFLAGS)
 
+test_rx_SOURCES = test_rx.cc usrp_source.cc circular_buffer.cc \
+   fcch_detector.cc offset.cc util.cc
+test_rx_CXXFLAGS = $(FFTW3_CFLAGS) $(LIBHACKRF_CFLAGS) -pthread
+test_rx_LDFLAGS = -pthread
+
 if DARWIN
 kal_LDADD = $(FFTW3_LIBS) $(LIBHACKRF_LIBS)
+test_rx_LDADD = $(FFTW3_LIBS)
 else
 kal_LDADD = $(FFTW3_LIBS) $(LIBHACKRF_LIBS) -lrt
+test_rx_LDADD = $(FFTW3_LIBS) -lrt
 endif

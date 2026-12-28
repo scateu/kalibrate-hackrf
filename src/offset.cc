@@ -28,6 +28,7 @@
 #include "usrp_source.h"
 #include "fcch_detector.h"
 #include "util.h"
+#include <chrono>
 
 #ifdef _WIN32
 inline double
@@ -39,13 +40,17 @@ round (double x)
 
 static const unsigned int AVG_COUNT = 100;
 static const unsigned int AVG_THRESHOLD = (AVG_COUNT / 10);
-static const float OFFSET_MAX = 40e3;
-
 extern int g_verbosity;
 
+double
+clock_error_ppm (int correction_ppm, double offset_hz,
+		 int adjustment_hz, double center_hz)
+{
+  return -correction_ppm - (offset_hz + adjustment_hz) / center_hz * 1000000.0;
+}
 
 int
-offset_detect (usrp_source * u, int hz_adjust)
+offset_detect (usrp_source * u, int hz_adjust, unsigned int timeout_seconds)
 {
 
 #define GSM_RATE (1625000.0 / 6.0)
@@ -73,6 +78,7 @@ offset_detect (usrp_source * u, int hz_adjust)
   u->start ();
   u->flush ();
   count = 0;
+  std::chrono::steady_clock::time_point last_found = std::chrono::steady_clock::now ();
   while (count < AVG_COUNT)
     {
 
@@ -81,6 +87,8 @@ offset_detect (usrp_source * u, int hz_adjust)
 	{
 	  if (u->fill (s_len, &new_overruns))
 	    {
+	      u->stop ();
+	      delete l;
 	      return -1;
 	    }
 	  if (new_overruns)
@@ -102,11 +110,12 @@ offset_detect (usrp_source * u, int hz_adjust)
 	  offset = offset - GSM_RATE / 4;
 
 	  // sanity check offset
-	  if (fabs (offset) < OFFSET_MAX)
+	  if (fabs (offset) < FCCH_MAX_OFFSET)
 	    {
 
 	      offsets[count] = offset;
 	      count += 1;
+	      last_found = std::chrono::steady_clock::now ();
 
 	      if (g_verbosity > 0)
 		{
@@ -122,6 +131,15 @@ offset_detect (usrp_source * u, int hz_adjust)
 
       // consume used samples
       cb->purge (consumed);
+      if (std::chrono::steady_clock::now () - last_found >=
+	  std::chrono::seconds (timeout_seconds))
+	{
+	  fprintf (stderr, "No valid FCCH measurement for %u seconds; aborting "
+		   "(%u/%u measurements).\n", timeout_seconds, count, AVG_COUNT);
+	  u->stop ();
+	  delete l;
+	  return -1;
+	}
     }
 
   u->stop ();
@@ -141,7 +159,8 @@ offset_detect (usrp_source * u, int hz_adjust)
   printf ("overruns: %u\n", overruns);
   printf ("not found: %u\n", notfound);
 
-  total_ppm = u->m_freq_corr - ((avg_offset + hz_adjust) / u->m_center_freq) * 1000000;
+  total_ppm = clock_error_ppm (u->m_freq_corr, avg_offset, hz_adjust,
+			      u->m_center_freq);
 
   printf ("average absolute error: %.3f ppm\n", total_ppm);
   return 0;

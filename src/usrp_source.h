@@ -59,15 +59,18 @@ public:
   double m_center_freq;
   int m_freq_corr;
 
-  int hackrf_rx_count;		// used for and hackrf rx callback
-#define USB_PACKET_SIZE     (2 * 16384)
+  static const unsigned int USB_PACKET_SIZE = 262144;
+  unsigned int hackrf_rx_count;
   int8_t ubuf[USB_PACKET_SIZE];	// used for hackrf rx callback
+  pthread_mutex_t rx_mutex;
+  pthread_cond_t rx_cond;
 
 
 private:
   void calculate_decimation ();
 
   hackrf_device *dev;
+  bool m_running;
 
   float m_sample_rate;
   float m_desired_sample_rate;
@@ -76,6 +79,7 @@ private:
   long int m_fpga_master_clock_freq;
 
   circular_buffer *m_cb;
+  bool m_discard_next_buffer;
 
   /*
    * This mutex protects access to the USRP and daughterboards but not
